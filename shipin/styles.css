@@ -977,10 +977,12 @@ svg {
   border: 1px solid var(--line);
   background: var(--card);
   color: var(--text);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 550;
   cursor: pointer;
-  padding: 0 8px;
+  padding: 0 6px;
+  white-space: nowrap;
+  min-width: 0;
   transition: background 0.15s ease, transform 0.15s ease;
 }
 
