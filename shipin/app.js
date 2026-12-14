@@ -129,6 +129,8 @@ const state = {
   queueRunning: false,
   busyId: '',
   notes: new Map(),
+  /* 已下载到内存、等待用户点「存到相册」的视频：iOS 分享面板必须在点击手势内调起 */
+  readySaves: new Map(),
   syncing: new Set(),
   syncAllRunning: false,
   tagging: new Set(),
@@ -686,7 +688,7 @@ async function downloadBlob(url, { onProgress } = {}) {
     if (error && error.name === 'AbortError') {
       throw new AppError('下载超时，请检查网络后重试');
     }
-    throw new AppError('浏览器无法直接下载这个视频地址，可点「打开原文」后在原 App 里保存');
+    throw new AppError('视频源不允许网页直接下载，点卡片上的「打开视频」再长按保存');
   }
 
   try {
@@ -732,6 +734,18 @@ async function downloadBlob(url, { onProgress } = {}) {
   }
 }
 
+function anchorDownload(blob, filename) {
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = filename;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+}
+
 async function saveBlob(blob, filename, title, mimeFallback = '') {
   const file = new File([blob], filename, { type: blob.type || mimeFallback || 'application/octet-stream' });
 
@@ -747,15 +761,7 @@ async function saveBlob(blob, filename, title, mimeFallback = '') {
     }
   }
 
-  const objectUrl = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = objectUrl;
-  a.download = filename;
-  a.rel = 'noopener';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+  anchorDownload(blob, filename);
   return 'downloaded';
 }
 
@@ -1281,6 +1287,7 @@ function deleteItem(item) {
   state.items = state.items.filter(entry => entry.id !== item.id);
   state.expanded.delete(item.id);
   state.notes.delete(item.id);
+  state.readySaves.delete(item.id);
   state.tagQueue = state.tagQueue.filter(id => id !== item.id);
   if (state.tagFilter && !state.items.some(entry => (entry.tags || []).includes(state.tagFilter))) {
     state.tagFilter = '';
@@ -1398,20 +1405,66 @@ async function downloadItem(item, progress) {
     }
   });
 
-  progress('正在保存…');
   const filename = sanitizeFilename(item.title || '视频') + '.mp4';
+
+  /* iPhone：下载过程要等几十秒，等到调 navigator.share 时点击手势已失效，面板不会弹出来。
+     所以先把视频缓存到内存，让用户再点一次「存到相册」，在点击手势内调起分享面板。 */
+  if (canShareToAlbum && state.settings.iosSave === 'share') {
+    const file = new File([blob], filename, { type: blob.type || 'video/mp4' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      state.readySaves.set(item.id, { file, filename, title: item.title || filename, at: Date.now() });
+      item.error = '';
+      touch(item);
+      persistItems();
+      const text = '视频已就绪，点「存到相册」保存';
+      state.notes.set(item.id, { text, until: Date.now() + 30000 });
+      progress(text);
+      updateCard(item);
+      showToast('点一下「存到相册」，在分享面板里选「存储视频」');
+      return;
+    }
+  }
+
+  progress('正在保存…');
   const mode = await saveBlob(blob, filename, item.title || filename, 'video/mp4');
   const text = mode === 'shared' ? '已打开系统保存面板'
     : mode === 'cancelled' ? '已取消保存'
-      : '视频已下载';
+      : isIOS ? '已交给浏览器下载，没反应就点「打开视频」再长按保存'
+        : '视频已下载';
   if (mode !== 'cancelled') {
     item.error = '';
     touch(item);
     persistItems();
   }
-  state.notes.set(item.id, { text, until: Date.now() + 5000 });
+  state.notes.set(item.id, { text, until: Date.now() + (isIOS ? 9000 : 5000) });
   progress(text);
   showToast(text);
+}
+
+/* 第二步：在用户点击的手势内调起系统分享面板，选「存储视频」即存入相册 */
+async function saveReadyVideo(item) {
+  const ready = state.readySaves.get(item.id);
+  if (!ready) return false;
+
+  try {
+    await navigator.share({ files: [ready.file], title: ready.title });
+    state.readySaves.delete(item.id);
+    const text = '已打开分享面板，点「存储视频」存到相册';
+    state.notes.set(item.id, { text, until: Date.now() + 8000 });
+    showToast(text, 4000);
+  } catch (error) {
+    if (error && error.name === 'AbortError') {
+      state.notes.set(item.id, { text: '已取消，可再点「存到相册」', until: Date.now() + 6000 });
+      showToast('已取消保存');
+    } else {
+      state.readySaves.delete(item.id);
+      anchorDownload(ready.file, ready.filename);
+      state.notes.set(item.id, { text: '已改用浏览器下载', until: Date.now() + 6000 });
+      showToast('系统分享不可用，已改用浏览器下载');
+    }
+  }
+  updateCard(item);
+  return true;
 }
 
 async function extractItem(item, progress, force) {
@@ -1786,6 +1839,7 @@ function statusInfo(item) {
 function downloadLabel(item) {
   if (state.busyId === item.id && item.busy === 'download') return '下载中…';
   if (state.busyId === item.id || state.queue.some(job => job.itemId === item.id)) return '处理中…';
+  if (state.readySaves.has(item.id)) return '存到相册';
   return '下载视频';
 }
 
@@ -1811,6 +1865,21 @@ function openSource(item, preferApp = false) {
   }
   const win = window.open(url, '_blank');
   if (!win) showToast('浏览器拦截了新窗口，请长按链接手动打开');
+}
+
+/* 直接下载失败时的兜底：在浏览器里打开视频文件，由系统播放器保存 */
+function openVideoFile(item) {
+  const url = item && item.videoUrl;
+  if (!url) {
+    showToast('这条收藏还没有视频地址，先点「重新解析」');
+    return;
+  }
+  const win = window.open(url, '_blank');
+  if (!win) {
+    showToast('浏览器拦截了新窗口，请允许弹窗后重试');
+    return;
+  }
+  showToast('在打开的页面里长按视频，或点播放器的下载/分享按钮保存', 5000);
 }
 
 function buildCard(item) {
@@ -1893,10 +1962,18 @@ function buildCard(item) {
 
   const downloadBtn = document.createElement('button');
   downloadBtn.type = 'button';
-  downloadBtn.className = 'action-btn';
+  downloadBtn.className = 'action-btn' + (state.readySaves.has(item.id) ? ' accent' : '');
   downloadBtn.dataset.act = 'download';
   downloadBtn.textContent = downloadLabel(item);
   downloadBtn.disabled = isItemBusy(item.id);
+
+  /* 直接下载失败（多为视频源不允许跨域抓取）时，给一个在浏览器里打开视频的兜底入口 */
+  const openVideoBtn = document.createElement('button');
+  openVideoBtn.type = 'button';
+  openVideoBtn.className = 'action-btn';
+  openVideoBtn.dataset.act = 'open-video';
+  openVideoBtn.textContent = '打开视频';
+  openVideoBtn.hidden = !(item.videoUrl && item.error);
 
   const extractBtn = document.createElement('button');
   extractBtn.type = 'button';
@@ -1912,7 +1989,7 @@ function buildCard(item) {
   deleteBtn.setAttribute('aria-label', '删除收藏');
   deleteBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 11v6M14 11v6M8 7l.7 11.2A1.8 1.8 0 0 0 10.5 20h3a1.8 1.8 0 0 0 1.8-1.8L16 7M9 7V5.2A1.2 1.2 0 0 1 10.2 4h3.6A1.2 1.2 0 0 1 15 5.2V7"/></svg>';
 
-  actions.append(viewBtn, downloadBtn, extractBtn, deleteBtn);
+  actions.append(viewBtn, downloadBtn, openVideoBtn, extractBtn, deleteBtn);
 
   const status = document.createElement('p');
   status.className = 'item-status';
@@ -2754,6 +2831,7 @@ function clearAll() {
   state.items = [];
   state.expanded.clear();
   state.notes.clear();
+  state.readySaves.clear();
   state.tagQueue = [];
   state.tagFilter = '';
   state.tagEditorId = '';
@@ -2856,7 +2934,13 @@ function bindEvents() {
     if (act === 'view') {
       openSource(item, true);
     } else if (act === 'download') {
+      if (state.readySaves.has(item.id)) {
+        saveReadyVideo(item);
+        return;
+      }
       enqueueTask(item.id, 'download');
+    } else if (act === 'open-video') {
+      openVideoFile(item);
     } else if (act === 'extract') {
       if (item.transcript && item.summary) {
         state.expanded.add(item.id);
