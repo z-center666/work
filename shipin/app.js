@@ -688,7 +688,7 @@ async function downloadBlob(url, { onProgress } = {}) {
     if (error && error.name === 'AbortError') {
       throw new AppError('下载超时，请检查网络后重试');
     }
-    throw new AppError('视频源不允许网页直接下载，点卡片上的「打开视频」再长按保存');
+    throw new AppError('视频源不允许网页直接下载，点卡片上的「打开」再长按保存');
   }
 
   try {
@@ -1416,11 +1416,11 @@ async function downloadItem(item, progress) {
       item.error = '';
       touch(item);
       persistItems();
-      const text = '视频已就绪，点「存到相册」保存';
+      const text = '视频已就绪，点「存相册」保存';
       state.notes.set(item.id, { text, until: Date.now() + 30000 });
       progress(text);
       updateCard(item);
-      showToast('点一下「存到相册」，在分享面板里选「存储视频」');
+      showToast('点一下「存相册」，在分享面板里选「存储视频」');
       return;
     }
   }
@@ -1429,7 +1429,7 @@ async function downloadItem(item, progress) {
   const mode = await saveBlob(blob, filename, item.title || filename, 'video/mp4');
   const text = mode === 'shared' ? '已打开系统保存面板'
     : mode === 'cancelled' ? '已取消保存'
-      : isIOS ? '已交给浏览器下载，没反应就点「打开视频」再长按保存'
+      : isIOS ? '已交给浏览器下载，没反应就点「打开」再长按保存'
         : '视频已下载';
   if (mode !== 'cancelled') {
     item.error = '';
@@ -1454,7 +1454,7 @@ async function saveReadyVideo(item) {
     showToast(text, 4000);
   } catch (error) {
     if (error && error.name === 'AbortError') {
-      state.notes.set(item.id, { text: '已取消，可再点「存到相册」', until: Date.now() + 6000 });
+      state.notes.set(item.id, { text: '已取消，可再点「存相册」', until: Date.now() + 6000 });
       showToast('已取消保存');
     } else {
       state.readySaves.delete(item.id);
@@ -1838,18 +1838,18 @@ function statusInfo(item) {
 }
 
 function downloadLabel(item) {
-  if (state.busyId === item.id && item.busy === 'download') return '下载中…';
-  if (state.busyId === item.id || state.queue.some(job => job.itemId === item.id)) return '处理中…';
-  if (state.readySaves.has(item.id)) return '存到相册';
-  return '下载视频';
+  if (state.busyId === item.id && item.busy === 'download') return '下载中';
+  if (state.busyId === item.id || state.queue.some(job => job.itemId === item.id)) return '处理中';
+  if (state.readySaves.has(item.id)) return '存相册';
+  return '下载';
 }
 
 function extractLabel(item) {
-  if (state.busyId === item.id && item.busy === 'extract') return '提取中…';
-  if (state.busyId === item.id || state.queue.some(job => job.itemId === item.id)) return '处理中…';
-  if (item.transcript && item.summary) return '查看文案';
-  if (item.transcript && !item.summary) return '生成总结';
-  return '提取文案';
+  if (state.busyId === item.id && item.busy === 'extract') return '提取中';
+  if (state.busyId === item.id || state.queue.some(job => job.itemId === item.id)) return '处理中';
+  if (item.transcript && item.summary) return '文案';
+  if (item.transcript && !item.summary) return '总结';
+  return '提取';
 }
 
 /* 手机端直接走通用链接，由系统交给对应 App（没装 App 时会打开网页）；桌面端新开标签 */
@@ -1959,7 +1959,7 @@ function buildCard(item) {
   viewBtn.type = 'button';
   viewBtn.className = 'action-btn';
   viewBtn.dataset.act = 'view';
-  viewBtn.textContent = '查看视频';
+  viewBtn.textContent = '查看';
 
   const downloadBtn = document.createElement('button');
   downloadBtn.type = 'button';
@@ -1973,7 +1973,7 @@ function buildCard(item) {
   openVideoBtn.type = 'button';
   openVideoBtn.className = 'action-btn';
   openVideoBtn.dataset.act = 'open-video';
-  openVideoBtn.textContent = '打开视频';
+  openVideoBtn.textContent = '打开';
   openVideoBtn.hidden = !(item.videoUrl && item.error);
 
   const extractBtn = document.createElement('button');
