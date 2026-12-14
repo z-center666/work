@@ -1791,6 +1791,7 @@ function cacheEls() {
   el.phoneModeHint = $('#phoneModeHint');
   el.feishuReadState = $('#feishuReadState');
   el.iosSave = $('#iosSave');
+  el.feishuPullBtn = $('#feishuPullBtn');
   el.exportBtn = $('#exportBtn');
   el.importBtn = $('#importBtn');
   el.importFile = $('#importFile');
@@ -2645,8 +2646,10 @@ async function fetchFeishuRecords() {
     throw new AppError('读取飞书收藏失败，请稍后重试');
   }
   const data = response.data;
-  return Array.isArray(data) ? data
+  const list = Array.isArray(data) ? data
     : (Array.isArray(data.records) ? data.records : (Array.isArray(data.items) ? data.items : []));
+  const total = Number(data && (data.total ?? data.count ?? data.totalCount ?? data.total_count)) || 0;
+  return { list, total };
 }
 
 function mergeFeishuRecords(list) {
@@ -2735,19 +2738,20 @@ async function pullFeishu(options = {}) {
   feishuPulling = true;
   if (!silent) updateFeishuReadState('正在读取飞书…');
   try {
-    const list = await fetchFeishuRecords();
+    const { list, total } = await fetchFeishuRecords();
     const result = mergeFeishuRecords(list);
-    const message = `已从飞书读取 ${list.length} 条：新增 ${result.added}，更新 ${result.updated}。`;
+    const missing = total > list.length ? `，飞书共有 ${total} 条但只取到 ${list.length} 条` : '';
+    const message = `已从飞书读取 ${list.length} 条：新增 ${result.added}，更新 ${result.updated}${missing}。本机共 ${state.items.length} 条。`;
     state.settings.feishuPulledAt = Date.now();
     state.settings.feishuLastSummary = message;
     persistSettings();
     updateFeishuReadState(message);
-    if (!silent) showToast(`飞书加载完成：新增 ${result.added} 条，更新 ${result.updated} 条`, 3600);
+    if (!silent) showToast(message, 5000);
     return result;
   } catch (error) {
-    const message = safeMessage(error);
+    const message = `${safeMessage(error)}（若反复失败，请在 Safari 里打开本页，或在设置里点「重新读取飞书」）`;
     updateFeishuReadState(message);
-    if (!silent) showToast(message, 4200);
+    if (!silent) showToast(message, 5200);
     return null;
   } finally {
     feishuPulling = false;
@@ -3041,6 +3045,12 @@ function bindEvents() {
 
   el.testKeyBtn.addEventListener('click', testKey);
   el.exportBtn.addEventListener('click', exportBackup);
+  if (el.feishuPullBtn) {
+    el.feishuPullBtn.addEventListener('click', () => {
+      el.feishuPullBtn.disabled = true;
+      pullFeishu().finally(() => { el.feishuPullBtn.disabled = false; });
+    });
+  }
   el.importBtn.addEventListener('click', () => el.importFile.click());
   el.importFile.addEventListener('change', () => {
     const file = el.importFile.files && el.importFile.files[0];
@@ -3132,7 +3142,7 @@ function init() {
   fillSettingsForm();
   applyPlatformHints();
   ensurePersistentStorage();
-  el.versionLine.textContent = `版本 1.11 · 本机存储 · ${location.host || '本地文件'}`;
+  el.versionLine.textContent = `版本 1.12 · 本机存储 · ${location.host || '本地文件'}`;
   handleIncoming();
   setTimeout(() => pullFeishu({ silent: true }), 900);
   registerServiceWorker();
